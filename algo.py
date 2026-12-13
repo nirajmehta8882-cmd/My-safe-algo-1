@@ -5,15 +5,15 @@ import pandas as pd
 import yfinance as yf
 
 # ==============================================================================
-# 1. सुरक्षा सेटिंग्स (केवल PAPER मोड | ADX > 25 + 15m ट्रेंड फ़िल्टर के साथ)
+# 1. HYBRID SMART ALGO (तेज़ एंट्री + साइडवेज सुरक्षा | केवल PAPER मोड)
 # ==============================================================================
-MODE = "PAPER"                 # असली पैसा बिल्कुल न लगाएं, केवल ट्रायल रखें
+MODE = "PAPER"                 # असली पैसा न लगाएं, केवल पेपर ट्रायल रखें
 MAX_DAILY_LOSS = 1500.0        # दिन का मैक्स लॉस लॉक
-MAX_TRADE_PER_DAY = 2          # दिन में अधिकतम 2 पक्के ट्रेड
+MAX_TRADE_PER_DAY = 5          # दिन में अधिकतम 5 ट्रेड
 
 LOT_SIZE = 75                  # Nifty 1 लॉट
 OPT_SL_POINTS = 15.0           # छोटा SL (15 पॉइंट)
-MIN_ADX_STRENGTH = 25.0        # 25 से कम ADX (सुस्त बाज़ार) में कोई ट्रेड नहीं!
+MIN_ADX = 23.0                 # 23 से कम ADX (बहुत सुस्त बाज़ार) में ट्रेड नहीं
 # ==============================================================================
 
 ist = pytz.timezone("Asia/Kolkata")
@@ -28,46 +28,53 @@ opt_high = 0.0
 total_day_pnl = 0.0
 trades_today = 0
 
-print(f"🛡️ सुधारित ALGO चालू (15m ट्रेंड + ADX > {MIN_ADX_STRENGTH} फ़िल्टर) | मोड: [{MODE}]", flush=True)
+print(f"⚡ HYBRID SMART ALGO चालू (तेज़ 5m एंट्री + ADX > {MIN_ADX} सुरक्षा) | मोड: [{MODE}]", flush=True)
 
-def get_strong_trend():
+def get_hybrid_signal():
     try:
-        # झूठे सिग्नल से बचने के लिए 15-मिनट का डेटा
-        df = yf.Ticker("^NSEI").history(period="5d", interval="15m")
-        if len(df) < 30:
+        # पहले दिन वाली तेज़ 5-मिनट कैंडल
+        df = yf.Ticker("^NSEI").history(period="2d", interval="5m")
+        if len(df) < 25:
             return "WAIT", 0.0, 0.0
 
-        # 21 EMA
+        # 21 EMA + Supertrend
         df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
+        hl = df["High"] - df["Low"]
+        hc = (df["High"] - df["Close"].shift()).abs()
+        lc = (df["Low"] - df["Close"].shift()).abs()
+        tr = pd.concat([hl, hc, lc], axis=1).max(axis=1)
+        atr = tr.rolling(10).mean()
+        hl2 = (df["High"] + df["Low"]) / 2
+        upper = hl2 + (2.0 * atr)
+        lower = hl2 - (2.0 * atr)
 
-        # ADX (14) की गणना — बाज़ार की ताकत मापने के लिए
+        uptrend = True
+        for i in range(1, len(df)):
+            if df["Close"].iloc[i] > upper.iloc[i - 1]:
+                uptrend = True
+            elif df["Close"].iloc[i] < lower.iloc[i - 1]:
+                uptrend = False
+
+        # ADX (14) — सुस्त बाज़ार पहचानने के लिए
         up_move = df["High"].diff()
         down_move = -df["Low"].diff()
         plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
         minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
-
-        tr = pd.concat([
-            df["High"] - df["Low"],
-            (df["High"] - df["Close"].shift()).abs(),
-            (df["Low"] - df["Close"].shift()).abs()
-        ], axis=1).max(axis=1)
-
-        atr = tr.rolling(14).mean()
-        plus_di = 100 * (plus_dm.rolling(14).mean() / atr)
-        minus_di = 100 * (minus_dm.rolling(14).mean() / atr)
+        atr14 = tr.rolling(14).mean()
+        plus_di = 100 * (plus_dm.rolling(14).mean() / atr14)
+        minus_di = 100 * (minus_dm.rolling(14).mean() / atr14)
         dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di))
         adx = round(float(dx.rolling(14).mean().iloc[-1]), 2)
 
         ltp = round(float(df["Close"].iloc[-1]), 2)
         ema = round(float(df["EMA21"].iloc[-1]), 2)
 
-        # शर्त: ADX > 25 हो तभी असली मूवमेंट माना जाएगा!
-        if adx < MIN_ADX_STRENGTH:
-            return "SIDEWAYS_SKIP", ltp, adx
+        if adx < MIN_ADX:
+            return "SIDEWAYS", ltp, adx
 
-        if ltp > ema and plus_di.iloc[-1] > minus_di.iloc[-1]:
+        if uptrend and ltp > ema:
             return "CALL (CE)", ltp, adx
-        elif ltp < ema and minus_di.iloc[-1] > plus_di.iloc[-1]:
+        elif not uptrend and ltp < ema:
             return "PUT (PE)", ltp, adx
 
         return "WAIT", ltp, adx
@@ -79,9 +86,8 @@ while True:
         now = datetime.datetime.now(ist)
         curr_time = now.time()
 
-        # सुबह 9:45 AM तक के शुरुआती झटकों से बचें
-        if curr_time < datetime.time(9, 45):
-            print(f"[{now.strftime('%H:%M:%S')}] सुबह के झटकों से बचने के लिए 9:45 AM का इंतज़ार...", flush=True)
+        if curr_time < datetime.time(9, 20):
+            print(f"[{now.strftime('%H:%M:%S')}] 9:20 AM का इंतज़ार...", flush=True)
             time.sleep(15)
             continue
 
@@ -94,10 +100,10 @@ while True:
             break
 
         if not in_position and trades_today >= MAX_TRADE_PER_DAY:
-            print(f"\n🔒 आज के {MAX_TRADE_PER_DAY} पक्के ट्रेड पूरे हो चुके हैं।", flush=True)
+            print(f"\n🔒 आज के {MAX_TRADE_PER_DAY} ट्रेड पूरे हो चुके हैं।", flush=True)
             break
 
-        signal, spot, adx = get_strong_trend()
+        signal, spot, adx = get_hybrid_signal()
         if spot == 0:
             time.sleep(5)
             continue
@@ -113,10 +119,10 @@ while True:
                 opt_sl = opt_entry - OPT_SL_POINTS
                 in_position = True
                 trades_today += 1
-                print(f"\n🚀 [पक्का ट्रेंड #{trades_today}] Nifty {strike} {opt_type} @ ₹{opt_entry} (ADX: {adx}) | SL: ₹{opt_sl}\n", flush=True)
+                print(f"\n🚀 [ट्रेड #{trades_today}/{MAX_TRADE_PER_DAY}] Nifty {strike} {opt_type} @ ₹{opt_entry} (ADX: {adx}) | SL: ₹{opt_sl}\n", flush=True)
             else:
-                status = f"सुस्त बाज़ार (ADX: {adx} < 25) — ट्रेड नहीं लेंगे" if signal == "SIDEWAYS_SKIP" else f"इंतज़ार (ADX: {adx})"
-                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {status} | दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
+                msg = f"सुस्त बाज़ार (ADX: {adx} < 23)" if signal == "SIDEWAYS" else f"इंतज़ार (ADX: {adx})"
+                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {msg} | दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
         else:
             move = (spot - spot_entry) if "CALL" in opt_type else (spot_entry - spot)
             curr_prem = round(opt_entry + (move * 0.45), 2)
