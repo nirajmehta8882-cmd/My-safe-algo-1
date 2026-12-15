@@ -5,15 +5,16 @@ import pandas as pd
 import yfinance as yf
 
 # ==============================================================================
-# 1. HYBRID SMART ALGO (तेज़ एंट्री + साइडवेज सुरक्षा | केवल PAPER मोड)
+# 1. 1-LOSS RECOVERY & PROFIT-STOP ALGO (केवल PAPER मोड — बिना पैसे के ट्रायल)
 # ==============================================================================
-MODE = "PAPER"                 # असली पैसा न लगाएं, केवल पेपर ट्रायल रखें
-MAX_DAILY_LOSS = 1500.0        # दिन का मैक्स लॉस लॉक
-MAX_TRADE_PER_DAY = 5          # दिन में अधिकतम 5 ट्रेड
+MODE = "PAPER"                 # असली पैसा न लगाएं, केवल PAPER ट्रायल रखें
+MAX_DAILY_LOSS = 1500.0        # दिन का मैक्स लॉस लॉक (दोनों ट्रेड मिलाकर)
+MAX_TRADE_PER_DAY = 2          # केवल 2 ट्रेड (पहला लॉस हो तो दूसरा रिकवरी के लिए)
+PROFIT_TARGET_TO_STOP = 400.0  # शुद्ध ₹400+ मुनाफा होते ही एल्गो बंद!
 
 LOT_SIZE = 75                  # Nifty 1 लॉट
-OPT_SL_POINTS = 15.0           # छोटा SL (15 पॉइंट)
-MIN_ADX = 23.0                 # 23 से कम ADX (बहुत सुस्त बाज़ार) में ट्रेड नहीं
+OPT_SL_POINTS = 10.0           # छोटा SL: केवल 10 पॉइंट (₹750) ताकि दूसरे ट्रेड के लिए जगह बचे!
+MIN_ADX = 24.0                 # 24 से कम ADX (सुस्त बाज़ार) में ट्रेड नहीं
 # ==============================================================================
 
 ist = pytz.timezone("Asia/Kolkata")
@@ -28,16 +29,14 @@ opt_high = 0.0
 total_day_pnl = 0.0
 trades_today = 0
 
-print(f"⚡ HYBRID SMART ALGO चालू (तेज़ 5m एंट्री + ADX > {MIN_ADX} सुरक्षा) | मोड: [{MODE}]", flush=True)
+print(f"🎯 1-LOSS RECOVERY ALGO चालू | अधिकतम 2 ट्रेड | मुनाफा होते ही बंद | मोड: [{MODE}]", flush=True)
 
-def get_hybrid_signal():
+def get_signal():
     try:
-        # पहले दिन वाली तेज़ 5-मिनट कैंडल
         df = yf.Ticker("^NSEI").history(period="2d", interval="5m")
         if len(df) < 25:
             return "WAIT", 0.0, 0.0
 
-        # 21 EMA + Supertrend
         df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
         hl = df["High"] - df["Low"]
         hc = (df["High"] - df["Close"].shift()).abs()
@@ -55,7 +54,6 @@ def get_hybrid_signal():
             elif df["Close"].iloc[i] < lower.iloc[i - 1]:
                 uptrend = False
 
-        # ADX (14) — सुस्त बाज़ार पहचानने के लिए
         up_move = df["High"].diff()
         down_move = -df["Low"].diff()
         plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
@@ -86,8 +84,8 @@ while True:
         now = datetime.datetime.now(ist)
         curr_time = now.time()
 
-        if curr_time < datetime.time(9, 20):
-            print(f"[{now.strftime('%H:%M:%S')}] 9:20 AM का इंतज़ार...", flush=True)
+        if curr_time < datetime.time(9, 25):
+            print(f"[{now.strftime('%H:%M:%S')}] शुरुआती झटकों से बचने के लिए 9:25 AM का इंतज़ार...", flush=True)
             time.sleep(15)
             continue
 
@@ -95,15 +93,22 @@ while True:
             print(f"\n⏰ 3:15 PM: सत्र समाप्त! कुल ट्रेड: {trades_today} | फाइनल दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
             break
 
+        # 1. मुनाफा होते ही एल्गो बंद (चाहे पहले ट्रेड में हो या दूसरे रिकवरी ट्रेड में)
+        if not in_position and total_day_pnl >= PROFIT_TARGET_TO_STOP:
+            print(f"\n🏆 [PROFIT BOOKED & STOP] शुद्ध मुनाफा ₹{round(total_day_pnl, 2)} बुक! आज के लिए एल्गो बंद।", flush=True)
+            break
+
+        # 2. अधिकतम लॉस लॉक (₹1,500)
         if total_day_pnl <= -MAX_DAILY_LOSS:
             print(f"\n🛑 [LOSS LOCK] ₹{MAX_DAILY_LOSS} लॉस सीमा पूरी! एल्गो बंद।", flush=True)
             break
 
+        # 3. अधिकतम 2 ट्रेड पूरे होने पर बंद
         if not in_position and trades_today >= MAX_TRADE_PER_DAY:
-            print(f"\n🔒 आज के {MAX_TRADE_PER_DAY} ट्रेड पूरे हो चुके हैं।", flush=True)
+            print(f"\n🔒 आज के दोनों ट्रेड पूरे हो चुके हैं। फाइनल दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
             break
 
-        signal, spot, adx = get_hybrid_signal()
+        signal, spot, adx = get_signal()
         if spot == 0:
             time.sleep(5)
             continue
@@ -119,9 +124,10 @@ while True:
                 opt_sl = opt_entry - OPT_SL_POINTS
                 in_position = True
                 trades_today += 1
-                print(f"\n🚀 [ट्रेड #{trades_today}/{MAX_TRADE_PER_DAY}] Nifty {strike} {opt_type} @ ₹{opt_entry} (ADX: {adx}) | SL: ₹{opt_sl}\n", flush=True)
+                label = "पहला ट्रेड" if trades_today == 1 else "दूसरा (रिकवरी) ट्रेड"
+                print(f"\n🚀 [{label} #{trades_today}/2] Nifty {strike} {opt_type} @ ₹{opt_entry} (ADX: {adx}) | SL: ₹{opt_sl}\n", flush=True)
             else:
-                msg = f"सुस्त बाज़ार (ADX: {adx} < 23)" if signal == "SIDEWAYS" else f"इंतज़ार (ADX: {adx})"
+                msg = f"सुस्त बाज़ार (ADX: {adx} < 24)" if signal == "SIDEWAYS" else f"इंतज़ार (ADX: {adx})"
                 print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {msg} | दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
         else:
             move = (spot - spot_entry) if "CALL" in opt_type else (spot_entry - spot)
@@ -130,8 +136,8 @@ while True:
 
             if curr_prem > opt_high:
                 opt_high = curr_prem
-                if pts >= 20:
-                    opt_sl = max(opt_sl, opt_entry, round(opt_high - 18.0, 2))
+                if pts >= 15:
+                    opt_sl = max(opt_sl, opt_entry, round(opt_high - 12.0, 2))
                 else:
                     opt_sl = max(opt_sl, round(opt_high - OPT_SL_POINTS, 2))
 
