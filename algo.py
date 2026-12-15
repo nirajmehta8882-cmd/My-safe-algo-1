@@ -4,154 +4,148 @@ import pytz
 import pandas as pd
 import yfinance as yf
 
-# ==============================================================================
-# 1. 1-LOSS RECOVERY & PROFIT-STOP ALGO (केवल PAPER मोड — बिना पैसे के ट्रायल)
-# ==============================================================================
-MODE = "PAPER"                 # असली पैसा न लगाएं, केवल PAPER ट्रायल रखें
-MAX_DAILY_LOSS = 1500.0        # दिन का मैक्स लॉस लॉक (दोनों ट्रेड मिलाकर)
-MAX_TRADE_PER_DAY = 2          # केवल 2 ट्रेड (पहला लॉस हो तो दूसरा रिकवरी के लिए)
-PROFIT_TARGET_TO_STOP = 400.0  # शुद्ध ₹400+ मुनाफा होते ही एल्गो बंद!
+# ============================================================
+# MEHTA ALGO V2 - FINAL (2 TRADE WALA) - PAPER MODE ONLY
+# ============================================================
+MODE = "PAPER"
+MAX_DAILY_LOSS = 1500.0
+MAX_TRADE_PER_DAY = 2
+PROFIT_TARGET = 1500.0
 
-LOT_SIZE = 75                  # Nifty 1 लॉट
-OPT_SL_POINTS = 10.0           # छोटा SL: केवल 10 पॉइंट (₹750) ताकि दूसरे ट्रेड के लिए जगह बचे!
-MIN_ADX = 24.0                 # 24 से कम ADX (सुस्त बाज़ार) में ट्रेड नहीं
-# ==============================================================================
+LOT_SIZE = 75
+OPT_SL_POINTS = 20.0
+OPT_TARGET_POINTS = 40.0
+MIN_ADX = 20.0
+MIN_ADX_2ND_TRADE = 28.0  # Dusra trade sirf strong signal pe
+ENTRY_AFTER = datetime.time(9, 35)
+EXIT_TIME = datetime.time(15, 10)
 
 ist = pytz.timezone("Asia/Kolkata")
 in_position = False
 opt_type = ""
 strike = 0
 spot_entry = 0.0
-opt_entry = 95.0
+opt_entry = 100.0
 opt_sl = 0.0
-opt_high = 0.0
-
+opt_target = 0.0
 total_day_pnl = 0.0
 trades_today = 0
 
-print(f"🎯 1-LOSS RECOVERY ALGO चालू | अधिकतम 2 ट्रेड | मुनाफा होते ही बंद | मोड: [{MODE}]", flush=True)
+print(f"🎯 MEHTA ALGO V2 FINAL CHALU | Max 2 Trade | SL 20 | Target 40 | Mode: {MODE}", flush=True)
 
-def get_signal():
+def get_data():
     try:
         df = yf.Ticker("^NSEI").history(period="2d", interval="5m")
-        if len(df) < 25:
-            return "WAIT", 0.0, 0.0
+        if len(df) < 30:
+            return None
+        return df
+    except:
+        return None
 
-        df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
-        hl = df["High"] - df["Low"]
-        hc = (df["High"] - df["Close"].shift()).abs()
-        lc = (df["Low"] - df["Close"].shift()).abs()
-        tr = pd.concat([hl, hc, lc], axis=1).max(axis=1)
-        atr = tr.rolling(10).mean()
-        hl2 = (df["High"] + df["Low"]) / 2
-        upper = hl2 + (2.0 * atr)
-        lower = hl2 - (2.0 * atr)
+def get_signal(df):
+    df = df.copy()
+    df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
 
-        uptrend = True
-        for i in range(1, len(df)):
-            if df["Close"].iloc[i] > upper.iloc[i - 1]:
-                uptrend = True
-            elif df["Close"].iloc[i] < lower.iloc[i - 1]:
-                uptrend = False
+    hl = df["High"] - df["Low"]
+    hc = (df["High"] - df["Close"].shift()).abs()
+    lc = (df["Low"] - df["Close"].shift()).abs()
+    tr = pd.concat([hl, hc, lc], axis=1).max(axis=1)
+    atr = tr.rolling(10).mean()
 
-        up_move = df["High"].diff()
-        down_move = -df["Low"].diff()
-        plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
-        minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
-        atr14 = tr.rolling(14).mean()
-        plus_di = 100 * (plus_dm.rolling(14).mean() / atr14)
-        minus_di = 100 * (minus_dm.rolling(14).mean() / atr14)
-        dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di))
-        adx = round(float(dx.rolling(14).mean().iloc[-1]), 2)
+    hl2 = (df["High"] + df["Low"]) / 2
+    upper = hl2 + (3.0 * atr)
+    lower = hl2 - (3.0 * atr)
 
-        ltp = round(float(df["Close"].iloc[-1]), 2)
-        ema = round(float(df["EMA21"].iloc[-1]), 2)
+    trend_up = [True]*len(df)
+    for i in range(1, len(df)):
+        if df["Close"].iloc[i] > upper.iloc[i-1]:
+            trend_up[i] = True
+        elif df["Close"].iloc[i] < lower.iloc[i-1]:
+            trend_up[i] = False
+        else:
+            trend_up[i] = trend_up[i-1]
+            if trend_up[i] and lower.iloc[i] < lower.iloc[i-1]:
+                lower.iloc[i] = lower.iloc[i-1]
+            if not trend_up[i] and upper.iloc[i] > upper.iloc[i-1]:
+                upper.iloc[i] = upper.iloc[i-1]
 
-        if adx < MIN_ADX:
-            return "SIDEWAYS", ltp, adx
+    up_move = df["High"].diff()
+    down_move = -df["Low"].diff()
+    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
+    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
+    atr14 = tr.rolling(14).mean()
+    plus_di = 100 * (plus_dm.rolling(14).mean() / atr14)
+    minus_di = 100 * (minus_dm.rolling(14).mean() / atr14)
+    dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di))
+    adx = round(float(dx.rolling(14).mean().iloc[-1]), 2)
 
-        if uptrend and ltp > ema:
-            return "CALL (CE)", ltp, adx
-        elif not uptrend and ltp < ema:
-            return "PUT (PE)", ltp, adx
+    ltp = round(float(df["Close"].iloc[-1]), 2)
+    ema = round(float(df["EMA21"].iloc[-1]), 2)
+    is_up = trend_up[-1]
+    prev_up = trend_up[-2]
 
-        return "WAIT", ltp, adx
-    except Exception:
-        return "WAIT", 0.0, 0.0
+    if adx < MIN_ADX:
+        return "SIDEWAYS", ltp, adx
+
+    # Fresh Crossover hi entry dega
+    if is_up and not prev_up and ltp > ema:
+        return "CALL (CE)", ltp, adx
+    if not is_up and prev_up and ltp < ema:
+        return "PUT (PE)", ltp, adx
+
+    return "WAIT", ltp, adx
 
 while True:
     try:
         now = datetime.datetime.now(ist)
         curr_time = now.time()
 
-        if curr_time < datetime.time(9, 25):
-            print(f"[{now.strftime('%H:%M:%S')}] शुरुआती झटकों से बचने के लिए 9:25 AM का इंतज़ार...", flush=True)
+        if curr_time < ENTRY_AFTER:
+            print(f"[{now.strftime('%H:%M:%S')}] 9:35 ka wait...", flush=True)
             time.sleep(15)
             continue
 
-        if curr_time >= datetime.time(15, 15):
-            print(f"\n⏰ 3:15 PM: सत्र समाप्त! कुल ट्रेड: {trades_today} | फाइनल दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
+        if curr_time >= EXIT_TIME:
+            print(f"\n⏰ 3:10 PM Over! Total Trade: {trades_today} | Final P&L: ₹{round(total_day_pnl,2)}", flush=True)
             break
 
-        # 1. मुनाफा होते ही एल्गो बंद (चाहे पहले ट्रेड में हो या दूसरे रिकवरी ट्रेड में)
-        if not in_position and total_day_pnl >= PROFIT_TARGET_TO_STOP:
-            print(f"\n🏆 [PROFIT BOOKED & STOP] शुद्ध मुनाफा ₹{round(total_day_pnl, 2)} बुक! आज के लिए एल्गो बंद।", flush=True)
+        if not in_position and total_day_pnl >= PROFIT_TARGET:
+            print(f"\n🏆 Target Done ₹{round(total_day_pnl,2)}! Aaj band.", flush=True)
             break
 
-        # 2. अधिकतम लॉस लॉक (₹1,500)
         if total_day_pnl <= -MAX_DAILY_LOSS:
-            print(f"\n🛑 [LOSS LOCK] ₹{MAX_DAILY_LOSS} लॉस सीमा पूरी! एल्गो बंद।", flush=True)
+            print(f"\n🛑 Loss Lock ₹{MAX_DAILY_LOSS}! Aaj band.", flush=True)
             break
 
-        # 3. अधिकतम 2 ट्रेड पूरे होने पर बंद
         if not in_position and trades_today >= MAX_TRADE_PER_DAY:
-            print(f"\n🔒 आज के दोनों ट्रेड पूरे हो चुके हैं। फाइनल दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
+            print(f"\n🔒 Aaj ke 2 trade pure. Final P&L: ₹{round(total_day_pnl,2)}", flush=True)
             break
 
-        signal, spot, adx = get_signal()
-        if spot == 0:
+        df = get_data()
+        if df is None:
             time.sleep(5)
             continue
 
+        signal, spot, adx = get_signal(df)
+
         if not in_position:
+            # 2nd Trade ka Rule - ADX 28+ hona chahiye
+            if trades_today == 1:
+                if adx < MIN_ADX_2ND_TRADE:
+                    print(f"[{now.strftime('%H:%M:%S')}] 2nd Trade ke liye Strong Signal ka wait... ADX: {adx} (Chahiye 28+) | Spot: {spot}", flush=True)
+                    time.sleep(10)
+                    continue
+
             if signal in ["CALL (CE)", "PUT (PE)"]:
                 opt_type = signal
-                base_strike = round(spot / 50) * 50
-                strike = (base_strike + 100) if "CALL" in opt_type else (base_strike - 100)
+                strike = round(spot / 50) * 50  # ATM
                 spot_entry = spot
-                opt_entry = 95.0
-                opt_high = opt_entry
+                opt_entry = 100.0
                 opt_sl = opt_entry - OPT_SL_POINTS
+                opt_target = opt_entry + OPT_TARGET_POINTS
                 in_position = True
                 trades_today += 1
-                label = "पहला ट्रेड" if trades_today == 1 else "दूसरा (रिकवरी) ट्रेड"
-                print(f"\n🚀 [{label} #{trades_today}/2] Nifty {strike} {opt_type} @ ₹{opt_entry} (ADX: {adx}) | SL: ₹{opt_sl}\n", flush=True)
+                label = "1st Trade" if trades_today == 1 else "2nd Trade (Strong Signal)"
+                print(f"\n🚀 [{label} #{trades_today}/2] Nifty {strike} {opt_type} @ ₹{opt_entry} | SL: ₹{opt_sl} | Target: ₹{opt_target} | ADX: {adx} | Spot Entry: {spot_entry}\n", flush=True)
             else:
-                msg = f"सुस्त बाज़ार (ADX: {adx} < 24)" if signal == "SIDEWAYS" else f"इंतज़ार (ADX: {adx})"
-                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {msg} | दिन P&L: ₹{round(total_day_pnl, 2)}", flush=True)
-        else:
-            move = (spot - spot_entry) if "CALL" in opt_type else (spot_entry - spot)
-            curr_prem = round(opt_entry + (move * 0.45), 2)
-            pts = round(curr_prem - opt_entry, 2)
-
-            if curr_prem > opt_high:
-                opt_high = curr_prem
-                if pts >= 15:
-                    opt_sl = max(opt_sl, opt_entry, round(opt_high - 12.0, 2))
-                else:
-                    opt_sl = max(opt_sl, round(opt_high - OPT_SL_POINTS, 2))
-
-            running_pnl = round(pts * LOT_SIZE, 2)
-            live_net = round(total_day_pnl + running_pnl, 2)
-            print(f"[{now.strftime('%H:%M:%S')}] {strike} {opt_type} | भाव: ₹{curr_prem} | SL: ₹{opt_sl} | कुल P&L: ₹{live_net}", flush=True)
-
-            if curr_prem <= opt_sl or live_net <= -MAX_DAILY_LOSS:
-                total_day_pnl += running_pnl
-                print(f"\n🏁 [EXIT] {strike} {opt_type} @ ₹{curr_prem} | ट्रेड P&L: ₹{running_pnl} | कुल दिन: ₹{round(total_day_pnl, 2)}\n", flush=True)
-                in_position = False
-
-        time.sleep(5)
-
-    except Exception as e:
-        print("⚠️ अस्थायी एरर:", e, flush=True)
-        time.sleep(5)
+                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {signal} | ADX: {adx} | P&L: ₹{round(total_day_pnl,2
