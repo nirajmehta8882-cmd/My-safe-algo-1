@@ -1,152 +1,119 @@
-import datetime
-import time
-import pytz
-import pandas as pd
 import yfinance as yf
+import time
+from datetime import datetime
 
-# ============================================================
-# MEHTA ALGO V2 - FINAL (2 TRADE WALA) - PAPER MODE ONLY
-# ============================================================
 MODE = "PAPER"
-MAX_DAILY_LOSS = 1500.0
-MAX_TRADE_PER_DAY = 2
-PROFIT_TARGET = 1500.0
+MAX_TRADE = 2
+SL_POINTS = 20
+TARGET_POINTS = 40
+DAY_PROFIT_LIMIT = 1500
+DAY_LOSS_LIMIT = -1500
 
-LOT_SIZE = 75
-OPT_SL_POINTS = 20.0
-OPT_TARGET_POINTS = 40.0
-MIN_ADX = 20.0
-MIN_ADX_2ND_TRADE = 28.0  # Dusra trade sirf strong signal pe
-ENTRY_AFTER = datetime.time(9, 35)
-EXIT_TIME = datetime.time(15, 10)
+total_day_pnl = 0
+trade_count = 0
+position = None
 
-ist = pytz.timezone("Asia/Kolkata")
-in_position = False
-opt_type = ""
-strike = 0
-spot_entry = 0.0
-opt_entry = 100.0
-opt_sl = 0.0
-opt_target = 0.0
-total_day_pnl = 0.0
-trades_today = 0
+print("MEHTA ALGO V3 HEDGING START")
+print("Mode:", MODE)
 
-print(f"🎯 MEHTA ALGO V2 FINAL CHALU | Max 2 Trade | SL 20 | Target 40 | Mode: {MODE}", flush=True)
-
-def get_data():
-    try:
-        df = yf.Ticker("^NSEI").history(period="2d", interval="5m")
-        if len(df) < 30:
-            return None
-        return df
-    except:
-        return None
-
-def get_signal(df):
-    df = df.copy()
-    df["EMA21"] = df["Close"].ewm(span=21, adjust=False).mean()
-
-    hl = df["High"] - df["Low"]
-    hc = (df["High"] - df["Close"].shift()).abs()
-    lc = (df["Low"] - df["Close"].shift()).abs()
-    tr = pd.concat([hl, hc, lc], axis=1).max(axis=1)
-    atr = tr.rolling(10).mean()
-
-    hl2 = (df["High"] + df["Low"]) / 2
-    upper = hl2 + (3.0 * atr)
-    lower = hl2 - (3.0 * atr)
-
-    trend_up = [True]*len(df)
-    for i in range(1, len(df)):
-        if df["Close"].iloc[i] > upper.iloc[i-1]:
-            trend_up[i] = True
-        elif df["Close"].iloc[i] < lower.iloc[i-1]:
-            trend_up[i] = False
-        else:
-            trend_up[i] = trend_up[i-1]
-            if trend_up[i] and lower.iloc[i] < lower.iloc[i-1]:
-                lower.iloc[i] = lower.iloc[i-1]
-            if not trend_up[i] and upper.iloc[i] > upper.iloc[i-1]:
-                upper.iloc[i] = upper.iloc[i-1]
-
-    up_move = df["High"].diff()
-    down_move = -df["Low"].diff()
-    plus_dm = up_move.where((up_move > down_move) & (up_move > 0), 0.0)
-    minus_dm = down_move.where((down_move > up_move) & (down_move > 0), 0.0)
-    atr14 = tr.rolling(14).mean()
-    plus_di = 100 * (plus_dm.rolling(14).mean() / atr14)
-    minus_di = 100 * (minus_dm.rolling(14).mean() / atr14)
-    dx = 100 * ((plus_di - minus_di).abs() / (plus_di + minus_di))
-    adx = round(float(dx.rolling(14).mean().iloc[-1]), 2)
-
-    ltp = round(float(df["Close"].iloc[-1]), 2)
-    ema = round(float(df["EMA21"].iloc[-1]), 2)
-    is_up = trend_up[-1]
-    prev_up = trend_up[-2]
-
-    if adx < MIN_ADX:
-        return "SIDEWAYS", ltp, adx
-
-    # Fresh Crossover hi entry dega
-    if is_up and not prev_up and ltp > ema:
-        return "CALL (CE)", ltp, adx
-    if not is_up and prev_up and ltp < ema:
-        return "PUT (PE)", ltp, adx
-
-    return "WAIT", ltp, adx
+def get_nifty():
+    data = yf.download("^NSEI", period="1d", interval="5m", progress=False)
+    if data.empty:
+        return None, None
+    close = data["Close"]
+    spot = float(close.iloc[-1])
+    ema20 = float(close.ewm(span=20).mean().iloc[-1])
+    return spot, ema20
 
 while True:
-    try:
-        now = datetime.datetime.now(ist)
-        curr_time = now.time()
+    now = datetime.now()
+    current_time = now.strftime("%H:%M")
 
-        if curr_time < ENTRY_AFTER:
-            print(f"[{now.strftime('%H:%M:%S')}] 9:35 ka wait...", flush=True)
-            time.sleep(15)
-            continue
+    if current_time >= "15:10":
+        print("Market band, Algo band")
+        break
 
-        if curr_time >= EXIT_TIME:
-            print(f"\n⏰ 3:10 PM Over! Total Trade: {trades_today} | Final P&L: ₹{round(total_day_pnl,2)}", flush=True)
-            break
+    if total_day_pnl >= DAY_PROFIT_LIMIT:
+        print("Day profit pura, Algo band")
+        break
 
-        if not in_position and total_day_pnl >= PROFIT_TARGET:
-            print(f"\n🏆 Target Done ₹{round(total_day_pnl,2)}! Aaj band.", flush=True)
-            break
+    if total_day_pnl <= DAY_LOSS_LIMIT:
+        print("Day loss limit, Algo band")
+        break
 
-        if total_day_pnl <= -MAX_DAILY_LOSS:
-            print(f"\n🛑 Loss Lock ₹{MAX_DAILY_LOSS}! Aaj band.", flush=True)
-            break
+    spot, ema20 = get_nifty()
+    if spot is None:
+        print("Data nahi aaya, wait karo")
+        time.sleep(60)
+        continue
 
-        if not in_position and trades_today >= MAX_TRADE_PER_DAY:
-            print(f"\n🔒 Aaj ke 2 trade pure. Final P&L: ₹{round(total_day_pnl,2)}", flush=True)
-            break
+    signal = "WAIT"
+    if spot > ema20:
+        signal = "CALL"
+    elif spot < ema20:
+        signal = "PUT"
 
-        df = get_data()
-        if df is None:
-            time.sleep(5)
-            continue
+    atm = int(round(spot / 50) * 50)
 
-        signal, spot, adx = get_signal(df)
+    if position is None and trade_count < MAX_TRADE:
+        if current_time >= "09:35" and current_time <= "14:30":
+            if signal == "CALL":
+                buy_strike = atm
+                sell_strike = atm + 100
+                position = {
+                    "type": "CALL",
+                    "buy": buy_strike,
+                    "sell": sell_strike,
+                    "entry_spot": spot
+                }
+                trade_count = trade_count + 1
+                print("CALL HEDGE TRADE LIYA")
+                print("Buy CE:", buy_strike)
+                print("Sell CE Hedge:", sell_strike)
 
-        if not in_position:
-            # 2nd Trade ka Rule - ADX 28+ hona chahiye
-            if trades_today == 1:
-                if adx < MIN_ADX_2ND_TRADE:
-                    print(f"[{now.strftime('%H:%M:%S')}] 2nd Trade ke liye Strong Signal ka wait... ADX: {adx} (Chahiye 28+) | Spot: {spot}", flush=True)
-                    time.sleep(10)
-                    continue
+            elif signal == "PUT":
+                buy_strike = atm
+                sell_strike = atm - 100
+                position = {
+                    "type": "PUT",
+                    "buy": buy_strike,
+                    "sell": sell_strike,
+                    "entry_spot": spot
+                }
+                trade_count = trade_count + 1
+                print("PUT HEDGE TRADE LIYA")
+                print("Buy PE:", buy_strike)
+                print("Sell PE Hedge:", sell_strike)
 
-            if signal in ["CALL (CE)", "PUT (PE)"]:
-                opt_type = signal
-                strike = round(spot / 50) * 50  # ATM
-                spot_entry = spot
-                opt_entry = 100.0
-                opt_sl = opt_entry - OPT_SL_POINTS
-                opt_target = opt_entry + OPT_TARGET_POINTS
-                in_position = True
-                trades_today += 1
-                label = "1st Trade" if trades_today == 1 else "2nd Trade (Strong Signal)"
-                print(f"\n🚀 [{label} #{trades_today}/2] Nifty {strike} {opt_type} @ ₹{opt_entry} | SL: ₹{opt_sl} | Target: ₹{opt_target} | ADX: {adx} | Spot Entry: {spot_entry}\n", flush=True)
-            else:
-                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {signal} |
-    print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {signal} | ADX: {adx} | P&L: Rs {round(total_day_pnl,2)}")
+    if position is not None:
+        move = spot - position["entry_spot"]
+        pnl_points = 0
+        if position["type"] == "CALL":
+            pnl_points = move
+        else:
+            pnl_points = -move
+
+        # Hedging me profit/loss aadha hota hai
+        pnl_rs = pnl_points * 25 * 0.5
+
+        if pnl_points >= TARGET_POINTS:
+            total_day_pnl = total_day_pnl + pnl_rs
+            print("TARGET HIT, Profit Rs:", round(pnl_rs, 2))
+            position = None
+        elif pnl_points <= -SL_POINTS:
+            total_day_pnl = total_day_pnl + pnl_rs
+            print("SL HIT, Loss Rs:", round(pnl_rs, 2))
+            position = None
+        elif current_time >= "14:30":
+            total_day_pnl = total_day_pnl + pnl_rs
+            print("TIME EXIT, P&L Rs:", round(pnl_rs, 2))
+            position = None
+
+    print(now.strftime("%H:%M:%S"), "Nifty:", round(spot, 2))
+    print("Signal:", signal, "Trade:", trade_count)
+    print("Day P&L Rs:", round(total_day_pnl, 2))
+    print("--------------------------")
+
+    time.sleep(60)
+
+print("ALGO KHATAM, Final P&L Rs:", round(total_day_pnl, 2))
