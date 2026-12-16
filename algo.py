@@ -148,4 +148,5 @@ while True:
                 label = "1st Trade" if trades_today == 1 else "2nd Trade (Strong Signal)"
                 print(f"\n🚀 [{label} #{trades_today}/2] Nifty {strike} {opt_type} @ ₹{opt_entry} | SL: ₹{opt_sl} | Target: ₹{opt_target} | ADX: {adx} | Spot Entry: {spot_entry}\n", flush=True)
             else:
-                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {signal} | ADX: {adx} | P&L: ₹{round(total_day_pnl,2
+                print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {signal} |
+    print(f"[{now.strftime('%H:%M:%S')}] Nifty: {spot} | {signal} | ADX: {adx} | P&L: Rs {round(total_day_pnl,2)}")
