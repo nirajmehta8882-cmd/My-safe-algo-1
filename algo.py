@@ -1,8 +1,10 @@
 import os, time, csv
 from datetime import datetime, time as dtime
+from zoneinfo import ZoneInfo
 import yfinance as yf
 import requests
 
+IST = ZoneInfo("Asia/Kolkata")
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 TARGET, SL = 30, 20
@@ -42,7 +44,7 @@ day_done = False
 total_pnl = 0
 
 while True:
-    now = datetime.now().time()
+    now = datetime.now(IST).time()
     if now >= dtime(15, 0) or day_done:
         send(f"Algo band | Total Trade: {trades} | Aaj ka Total PNL: Rs {total_pnl:.0f}")
         break
@@ -65,7 +67,7 @@ while True:
         put = last["EMA20"] < last["EMA50"] and 28 < last["RSI"] < 45 and last["Close"] < last["EMA20"]
         if call or put:
             side = "CALL" if call else "PUT"
-            position = {"side": side, "entry": price, "time": str(datetime.now())}
+            position = {"side": side, "entry": price, "time": str(datetime.now(IST))}
             trades += 1
             send(f"Trade {trades} PAPER {side} BUY @ {price:.2f} | Target {TARGET} SL {SL}")
 
