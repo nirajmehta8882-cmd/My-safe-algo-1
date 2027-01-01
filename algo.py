@@ -80,7 +80,7 @@ while True:
             with open(LOG_FILE, "a", newline="") as f:
                 csv.writer(f).writerow([position["time"], position["side"], position["entry"], price, round(points, 2), round(pnl, 0), round(total_pnl, 0)])
             position = None
-            if points > 0:
+            if total_pnl > 0:
                 send("Profit ho gaya, aaj aur trade nahi")
                 day_done = True
             elif trades >= MAX_TRADES:
@@ -89,4 +89,4 @@ while True:
             else:
                 send("Loss hua, movement milega to next trade karega")
 
-    time.sleep(60)
+    time.sleep(20)
